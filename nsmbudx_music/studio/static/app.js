@@ -26,9 +26,19 @@ const TRACK_COLORS = ["--t0", "--t1", "--t2", "--t3", "--t4", "--t5"].map(v => g
 const tcolor = t => TRACK_COLORS[t % TRACK_COLORS.length] || "#aaa";
 
 /* ---------------------------------------------------------------- server */
-async function api(path, { method = "GET", body, params } = {}) {
+// The same call while one is still running (a second click on Render, Apply, Save...)
+// waits for that one instead of running again.
+const INFLIGHT = new Map();
+function api(path, { method = "GET", body, params } = {}) {
   const url = new URL(path, location.origin);
   if (params) for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
+  const key = `${method} ${url} ${body ? JSON.stringify(body) : ""}`;
+  if (INFLIGHT.has(key)) return INFLIGHT.get(key);
+  const p = apiCall(url, method, body).finally(() => INFLIGHT.delete(key));
+  INFLIGHT.set(key, p);
+  return p;
+}
+async function apiCall(url, method, body) {
   const res = await fetch(url, {
     method, headers: { "X-Token": TOKEN, ...(body ? { "Content-Type": "application/json" } : {}) },
     body: body ? JSON.stringify(body) : undefined,
@@ -888,14 +898,17 @@ function openAddMusic(preset = {}) {
 
     const f = h("div", { class: "fields", style: "margin-top:12px" });
     const inp = (v, w = 90) => h("input", { type: "text", value: v ?? "", style: `width:${w}px` });
-    const slotI = inp(st.slot, 60), volI = inp(st.volume, 60), bpmI = inp(st.bpm, 70), offI = inp(st.offset, 80), lsI = inp(st.loopStart, 110);
+    const secI = () => h("input", { type: "number", step: "0.001", min: 0, style: "width:90px" });
+    const slotI = inp(st.slot, 60), volI = inp(st.volume, 60), bpmI = inp(st.bpm, 70), offI = inp(st.offset, 80), lsI = secI();
+    const lsSamples = h("span", { class: "help" }), bahAt = secI();
+    const sec3 = v => (+v).toFixed(3);
     const fastC = h("input", { type: "checkbox", checked: st.fast }), loopC = h("input", { type: "checkbox", checked: st.loop });
     const label = h("span", { class: "mono" });
     const updLabel = () => { label.textContent = `CUSTOM_BGM_${String(+slotI.value || 0).padStart(2, "0")}${fastC.checked ? "_FAST" : ""}`; };
     slotI.oninput = updLabel; fastC.onchange = updLabel; updLabel();
     bpmI.onchange = () => { st.bpm = Math.max(1, Math.round(+bpmI.value) || st.bpm); bpmI.value = st.bpm; draw(); };
     offI.onchange = () => { st.offset = Math.max(0, +offI.value || 0); draw(); };
-    lsI.onchange = () => { st.loopStart = Math.max(0, Math.min(a.samples - 1, Math.round(+lsI.value) || 0)); lsI.value = st.loopStart; draw(); };
+    lsI.onchange = () => { st.loopStart = Math.max(0, Math.min(a.samples - 1, Math.round((parseFloat(lsI.value) || 0) * a.rate))); lsI.blur(); draw(); };
     loopC.onchange = () => { st.loop = loopC.checked; draw(); };
     const bahMode = h("select", {}, h("option", { value: "auto" }, "Beat 3 of every fourth bar"), h("option", { value: "custom" }, "Where I place them"));
     bahMode.onchange = () => { st.bahMode = bahMode.value; draw(); drawBahs(); };
@@ -918,10 +931,15 @@ function openAddMusic(preset = {}) {
     f.append(
       h("label", {}, "Slot"), row(slotI, h("label", { class: "chk" }, fastC, "Hurry-up version"), label),
       h("label", {}, "Volume (0–255)"), row(volI, h("span", { class: "help" }, "80 is the overworld's")),
-      h("label", {}, "Loop"), row(h("label", { class: "chk" }, loopC, "Loops"), lsI, h("span", { class: "help" }, "loop start in samples; the loop ends at the end of the file")),
+      h("label", {}, "Loop"), row(h("label", { class: "chk" }, loopC, "Loops"), lsI, h("span", { class: "dim" }, "seconds"), lsSamples),
       h("label", {}, "Tempo (BPM)"), row(bpmI, h("button", { class: "btn small", onclick: () => { st.bpm = st.song.bpm; bpmI.value = st.bpm; draw(); } }, "Estimate"), h("button", { class: "btn small", onclick: () => { st.bpm *= 2; bpmI.value = st.bpm; draw(); } }, "×2"), h("button", { class: "btn small", onclick: () => { st.bpm = Math.max(1, Math.round(st.bpm / 2)); bpmI.value = st.bpm; draw(); } }, "÷2")),
       h("label", {}, "First beat (seconds)"), row(offI, h("button", { class: "btn small", onclick: () => { st.offset = st.song.offset; offI.value = st.offset; draw(); } }, "Estimate")),
       h("label", {}, "Bahs (enemy hops)"), row(bahMode, bahKind, importB, clearB),
+      h("label", {}, "Add bah at"), row(bahAt, h("span", { class: "dim" }, "seconds"), h("button", { class: "btn small", onclick: () => {
+        const t = parseFloat(bahAt.value);
+        if (!Number.isFinite(t) || t < 0 || t > a.seconds) return toast(`Type a time from 0 to ${a.seconds.toFixed(3)} seconds.`, "bad");
+        st.bahMode = bahMode.value = "custom"; st.bahs.push({ t, k: +bahKind.value }); draw(); drawBahs();
+      } }, "Add")),
       h("label", {}, ""), bahList,
       h("label", {}, "Yoshi layer"), row(yoshiB, yoshiName, h("span", { class: "help" }, "optional: plays on top while Mario rides Yoshi (bongos etc.)")));
     editor.append(f);
@@ -949,13 +967,21 @@ function openAddMusic(preset = {}) {
       if (st.loop) { g.fillStyle = "#45c486"; g.fillRect(x(st.loopStart / a.rate, W), 0, 2, H); }
       g.fillStyle = "#ff6464"; g.fillRect(W - 2, 0, 2, H);
       g.fillStyle = "#fff"; g.fillRect(x(st.pos, W), 0, 2, H);
-      lsI.value = st.loopStart; offI.value = (+st.offset).toFixed(3);
+      if (document.activeElement !== lsI) lsI.value = sec3(st.loopStart / a.rate);
+      lsSamples.textContent = `sample ${st.loopStart} · the loop ends at the end of the file (${sec3(a.seconds)} s)`;
+      if (document.activeElement !== offI) offI.value = sec3(st.offset);
     }
     function drawBahs() {
       bahList.innerHTML = "";
       if (st.bahMode === "auto") { bahList.append(h("span", { class: "help" }, `${autoBahs().length} hops, on beat 3 of every fourth bar from the first beat`)); return; }
       if (!st.bahs.length) bahList.append(h("span", { class: "help" }, "Use the Place bah tool, or press B while previewing, at each shout."));
-      st.bahs.sort((p, q) => p.t - q.t).forEach((b, i) => bahList.append(h("span", { class: "bah" }, `${b.t.toFixed(2)}s · ${b.k}`, h("button", { onclick: () => { st.bahs.splice(i, 1); draw(); drawBahs(); } }, "×"))));
+      st.bahs.sort((p, q) => p.t - q.t).forEach((b, i) => {
+        const at = secI(); at.value = sec3(b.t); at.title = "Time in seconds";
+        at.onchange = () => { const t = parseFloat(at.value); if (Number.isFinite(t) && t >= 0 && t <= a.seconds) b.t = t; draw(); drawBahs(); };
+        const kind = h("select", {}, ...[3, 1, 4, 2].map(v => h("option", { value: v, selected: v === b.k }, v)));
+        kind.onchange = () => { b.k = +kind.value; draw(); };
+        bahList.append(h("span", { class: "bah" }, at, h("span", { class: "dim" }, "s"), kind, h("button", { onclick: () => { st.bahs.splice(i, 1); draw(); drawBahs(); } }, "×")));
+      });
     }
     const timeAt = e => { const r = wrap.getBoundingClientRect(); return Math.max(0, Math.min(a.seconds, (e.clientX - r.left) / r.width * a.seconds)); };
     wrap.onclick = e => {
@@ -1172,7 +1198,9 @@ function beatCard(C, meta) {
   tools.append(mk("seek", "Seek"), mk("bah", "Add bah"), kindSel, mk("accent", "Add accent"), accSel, mk("ls", "Loop start"), mk("le", "Loop end"),
     h("label", { class: "chk" }, snapC, "Snap to 1/4 beat"));
   const wrap = h("div", { class: "wave-wrap", style: "margin-top:8px" }); const cv = h("canvas", { height: 150 }); wrap.append(cv);
-  const lsI = h("input", { type: "text", style: "width:90px" }), leI = h("input", { type: "text", style: "width:90px" });
+  const timeInput = () => h("input", { type: "number", step: "0.001", min: 0, style: "width:90px" });
+  const lsI = timeInput(), leI = timeInput(), addAt = timeInput();
+  const addBahAt = h("button", { class: "btn small" }, "Add bah"), addAccAt = h("button", { class: "btn small" }, "Add accent");
   const noLoop = h("input", { type: "checkbox" }), moveC = h("input", { type: "checkbox", checked: true });
   moveC.onchange = () => st.moveWaves = moveC.checked;
   const status = h("span", { class: "dim" });
@@ -1185,12 +1213,16 @@ function beatCard(C, meta) {
     h("div", { class: "fields", style: "margin-top:10px" },
       h("label", {}, "Loop"), h("div", { class: "field-row" }, lsI, h("span", { class: "dim" }, "to"), leI, h("span", { class: "dim" }, "seconds"),
         h("label", { class: "chk" }, noLoop, "Plays once"), h("label", { class: "chk" }, moveC, "Move the layers' wave loops too")),
+      h("label", {}, "Add at"), h("div", { class: "field-row" }, addAt, h("span", { class: "dim" }, "seconds"), addBahAt, addAccAt,
+        h("span", { class: "help" }, `Times are in seconds (e.g. 12.345). The beat track counts in ticks of ${(spt * 1000).toFixed(1)} ms, so a typed time goes to the nearest tick, not to the 1/4-beat snap.`)),
       h("label", {}, "Bahs"), list,
       h("label", {}, "Accents"), h("div", { class: "field-row" }, fill, clearA, clearB)),
     h("div", { class: "seq-bar", style: "margin-top:10px" }, apply, revert, status));
 
   const X = sec => sec / Math.max(meta.length, st.loopEnd * spt) * cv.width;
   const toTick = sec => { let t = Math.max(0, Math.round(sec / spt)); if (st.snap) { const q = tb / 4; t = Math.round(t / q) * q; } return t; };
+  const typedTick = input => { const v = parseFloat(input.value); return Number.isFinite(v) && v >= 0 ? Math.round(v / spt) : null; };
+  const secs = tick => (tick * spt).toFixed(3);
   const touch = () => { st.dirty = true; apply.disabled = revert.disabled = false; status.textContent = "not applied yet"; draw(); drawList(); };
   function draw(p = Audio.position()) {
     const W = cv.width = wrap.clientWidth * devicePixelRatio, H = cv.height = 150 * devicePixelRatio;
@@ -1215,7 +1247,8 @@ function beatCard(C, meta) {
     if (st.loopStart != null) { g.fillStyle = "#45c486"; g.fillRect(x(st.loopStart * spt), 0, 2, H); }
     g.fillStyle = "#ff6464"; g.fillRect(x(st.loopEnd * spt) - 2, 0, 2, H);
     if (Audio.label === it.label) { g.fillStyle = "#fff"; g.fillRect(x(p), 0, 2, H); }
-    lsI.value = st.loopStart == null ? "" : (st.loopStart * spt).toFixed(3); leI.value = (st.loopEnd * spt).toFixed(3);
+    if (document.activeElement !== lsI) lsI.value = st.loopStart == null ? "" : secs(st.loopStart);
+    if (document.activeElement !== leI) leI.value = secs(st.loopEnd);
     noLoop.checked = st.loopStart == null; lsI.disabled = st.loopStart == null;
   }
   function drawList() {
@@ -1225,7 +1258,9 @@ function beatCard(C, meta) {
     for (const [e, i] of bahs) {
       const sel = h("select", {}, ...[1, 2, 3, 4].map(v => h("option", { value: v, selected: v === e[2] }, v)));
       sel.onchange = () => { e[2] = +sel.value; touch(); };
-      list.append(h("span", { class: "bah" }, `${(e[0] * spt).toFixed(2)}s `, sel, h("button", { onclick: () => { st.events.splice(i, 1); touch(); } }, "×")));
+      const at = timeInput(); at.value = secs(e[0]); at.title = "Time in seconds";
+      at.onchange = () => { const t = typedTick(at); if (t == null) { at.value = secs(e[0]); return; } e[0] = t; touch(); };
+      list.append(h("span", { class: "bah" }, at, h("span", { class: "dim" }, "s"), sel, h("button", { onclick: () => { st.events.splice(i, 1); touch(); } }, "×")));
     }
     const acc = st.events.filter(e => e[1] === 1).length;
     fill.title = `${acc} accents now`;
@@ -1246,8 +1281,12 @@ function beatCard(C, meta) {
     st.events.forEach((ev, i) => { const dd = Math.abs(ev[0] * spt - sec); if (dd < d) { d = dd; best = i; } });
     if (best >= 0 && d <= tol) { st.events.splice(best, 1); touch(); }
   };
-  lsI.onchange = () => { const t = toTick(+lsI.value || 0); if (t < st.loopEnd) st.loopStart = t; touch(); };
-  leI.onchange = () => { const t = toTick(+leI.value || 0); if (t > (st.loopStart ?? 0)) st.loopEnd = t; touch(); };
+  const bad = msg => { toast(msg, "bad"); draw(); };
+  lsI.onchange = () => { const t = typedTick(lsI); if (t == null || t >= st.loopEnd) return bad("The loop start must be before the loop end."); st.loopStart = t; touch(); };
+  leI.onchange = () => { const t = typedTick(leI); if (t == null || t <= (st.loopStart ?? 0)) return bad("The loop end must be after the loop start."); st.loopEnd = t; touch(); };
+  const addTyped = (v, val) => { const t = typedTick(addAt); if (t == null) return toast("Type a time in seconds first.", "bad"); st.events.push([t, v, val]); touch(); };
+  addBahAt.onclick = () => addTyped(0, st.kind);
+  addAccAt.onclick = () => addTyped(1, st.accent);
   noLoop.onchange = () => { st.loopStart = noLoop.checked ? null : 0; touch(); };
   fill.onclick = () => {
     const firstAcc = st.events.filter(e => e[1] === 1).map(e => e[0]).sort((a, b) => a - b)[0] ?? 0;
