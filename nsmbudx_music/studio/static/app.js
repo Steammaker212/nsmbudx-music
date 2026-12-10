@@ -301,7 +301,7 @@ function showHome() {
   const cm = h("div", { class: "card" }, h("h3", {}, "Added music"));
   if (!sm.custom.length) cm.append(h("p", { class: "dim" }, "None yet. Added songs play in levels through the Custom Music sprite (785) of the nsmbud-reverse mod."));
   else {
-    cm.append(h("p", { class: "help" }, "Place a Custom Music sprite (785) in each area with the song's slot. The sprite reads the song: it keeps a song with a Yoshi layer while Mario rides Yoshi, plays CUSTOM_BGM_nn_FAST when time runs low if you added one, and the enemies dance to the song's own beat and bahs."));
+    cm.append(h("p", { class: "help" }, "Place a Custom Music sprite (785) inside each zone that should play the song, with its slot. The sprite reads the song: it keeps a song with a Yoshi layer while Mario rides Yoshi, plays CUSTOM_BGM_nn_FAST when time runs low if you added one, and the enemies dance to the song's own beat and bahs."));
     const t = h("table", { class: "t" }, h("tr", {}, ...["Label", "Length", "BPM", "First beat", "Bahs", "Yoshi layer", "Sprite 785", ""].map(x => h("th", {}, x))));
     for (const m of sm.custom) {
       const it = S.tree.find(x => x.s === "sound" && x.l === m.label);
@@ -351,7 +351,7 @@ const select = guard(async (section, index, tab) => {
   const tabs = $("#tabs"); tabs.innerHTML = "";
   const names = { player: "Player", properties: "Properties", sequence: "Sequence", bank: "Bank", waves: "Waves", group: "Group", hex: "Hex" };
   for (const t of it.tabs) tabs.append(h("button", { "data-tab": t, onclick: () => showTab(t) }, names[t]));
-  for (const sec of $$(".tab")) sec.innerHTML = "";
+  for (const sec of $$(".tab")) { sec.innerHTML = ""; sec.dataset.for = ""; }
   showTab(tab && it.tabs.includes(tab) ? tab : it.tabs[0]);
 });
 function showTab(t) {
@@ -1127,8 +1127,33 @@ function statesCard(C) {
     hurry.append(h("span", { class: "dim" }, "none "), h("button", { class: "btn small accent", onclick: () => openAddMusic({ slot, fast: true }) }, "Add hurry version…"));
   } else hurry.append(h("span", { class: "dim" }, "none"));
   t.append(h("tr", {}, h("td", {}, C.fast ? "Normal version" : "Time running low"), h("td", { class: "dim" }, "—"), h("td", {}, hurry), h("td", {})));
-  card.append(t);
+  card.append(t, volumeRow(C));
   return card;
+}
+
+// The sound's volume (0-255, played as volume / 127), next to how loud that makes it
+// against the game's 1-1 music.
+function volumeRow(C) {
+  const it = S.item;
+  const db = x => x == null ? "silent" : `${x > 0 ? "+" : ""}${x.toFixed(1)} dB`;
+  const input = h("input", { type: "number", min: 0, max: 255, value: C.volume, style: "width:70px" });
+  const set = guard(async v => {
+    v = Math.max(0, Math.min(255, Math.round(+v || 0)));
+    await api("/api/field", { method: "POST", body: { section: "sound", index: it.index, key: "volume", value: v } });
+    toast(`Volume = ${v}`, "good"); S.summary.dirty = true;
+    await refresh(true); await select("sound", it.index, "player");
+    await doRender($("#tab-player"));
+  });
+  input.addEventListener("change", () => set(input.value));
+  const btns = h("div", { class: "states" }, input);
+  if (C.loudness != null && C.reference != null)
+    btns.append(h("button", { class: "btn small", onclick: () => set(C.volume * Math.pow(10, (C.reference - C.loudness) / 20)) },
+      "Match the game's loudness"));
+  const info = `${db(C.loudness)} · ${C.referenceLabel} (1-1): ${db(C.reference)}`;
+  return h("div", {}, h("h3", {}, "Volume"),
+    h("p", { class: "help" }, "How loud the song plays in game (0–255; the game's course music uses 50–85). " +
+      "The Player here plays it before this volume, so judge by the numbers. Each 10 dB is about twice as loud."),
+    h("div", { class: "field-row" }, btns, h("span", { class: "help" }, info)));
 }
 
 function beatCard(C, meta) {

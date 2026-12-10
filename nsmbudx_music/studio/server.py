@@ -48,6 +48,7 @@ class Project:
         self.stale, self.dirty, self.version = False, False, 0
         self.lock = threading.RLock()
         self.renders, self.local_files = {}, set()
+        self.reference = None     # loudness of LOUDNESS_REFERENCE, dB
 
     # --- state ---------------------------------------------------------------
     def load(self, data, path):
@@ -56,6 +57,7 @@ class Project:
             self.ed = edit.Editor(self.bf)
             self.waves = render.Waves(self.bf)
             self.path, self.stale, self.renders = path, False, {}
+            self.reference = None
             self.version += 1
 
     def changed(self):
@@ -666,6 +668,26 @@ def api_music_remove(q, body):
 
 # --- course music: beat track, loop and layers per state ---------------------------
 ROLES = {1: "Song", 2: "Riding Yoshi", 3: "Third layer (muted by the game)"}
+LOUDNESS_REFERENCE = "STRM_BGM_CHIJOU"   # 1-1's music
+
+
+def _loudness(index):
+    """How loud a course song plays (dB, RMS of its first minute in the normal state,
+    with the sound's volume applied as volume / 127), or None if silent."""
+    s = PROJECT.bf.sounds[index]
+    _, res = PROJECT.render_sound(index)
+    x = res.mix({2, 3})[: res.rate * 60]
+    rms = float(np.sqrt(np.mean(x.astype(np.float64) ** 2))) if len(x) else 0.0
+    if rms <= 0 or s.volume <= 0:
+        return None
+    return round(20 * np.log10(rms * s.volume / 127), 1)
+
+
+def _reference_loudness():
+    if PROJECT.reference is None:
+        i = next((i for i, s in enumerate(PROJECT.bf.sounds) if s.label == LOUDNESS_REFERENCE), None)
+        PROJECT.reference = _loudness(i) if i is not None else None
+    return PROJECT.reference
 
 
 def _course(index):
@@ -698,7 +720,8 @@ def api_course(q, body):
         return {"index": index, "label": s.label, "custom": custom, "fast": s.label.endswith("_FAST"),
                 "tempo": b["tempo"], "timebase": b["timebase"], "spt": b["spt"],
                 "events": b["events"], "loop": list(b["loop"]), "layers": layers, "pair": pair,
-                "pairLabel": pair_label}
+                "pairLabel": pair_label, "volume": s.volume, "loudness": _loudness(index),
+                "reference": _reference_loudness(), "referenceLabel": LOUDNESS_REFERENCE}
     return start_job("Reading the beat track", work)
 
 

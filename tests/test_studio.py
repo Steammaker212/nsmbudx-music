@@ -135,3 +135,17 @@ def test_layers_keep_the_beat(bf):
     assert [l["track"] for l in beat.layer_tracks(b, b.sounds[-1])] == [1, 2]
     c = Bfsar(edit.set_custom_layer(b, "CUSTOM_BGM_06", "yoshi", None))
     assert [l["track"] for l in beat.layer_tracks(c, c.sounds[-1])] == [1]
+
+
+@needs_archive
+def test_loudness_follows_the_volume():
+    from nsmbudx_music.studio import server
+    server.PROJECT.load(open(BFSAR, "rb").read(), BFSAR)
+    ref = server._reference_loudness()
+    i = next(i for i, s in enumerate(server.PROJECT.bf.sounds) if s.label == server.LOUDNESS_REFERENCE)
+    assert ref is not None and -40 < ref < 0
+    vol = server.PROJECT.bf.sounds[i].volume
+    info.set_field(server.PROJECT.ed, "sound", i, "volume", vol * 2)
+    server.PROJECT.changed()
+    server.PROJECT.sync()
+    assert abs(server._loudness(i) - (ref + 6.0)) < 0.2
