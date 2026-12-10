@@ -169,7 +169,7 @@ without changing its pitch (Audacity: Effect > Change Tempo). The overworld goes
 110 to 132 BPM, 1.2 times as fast. Give the fast version its own BPM: 120 becomes 144.
 
 With a `_FAST` version in the archive, the sprite switches to it by itself when time
-runs low. Without one, it either keeps the normal song or hands over to the area's own
+runs low. Without one, it either keeps the normal song or hands over to the zone's own
 hurry-up music, whichever you choose with the sprite's first tick.
 
 ## 6. Adding the song
@@ -199,6 +199,9 @@ Everything stays editable after adding. Open the song and render it in the **Pla
   bah's kind, B and N add them where the music is while it plays, Fill accents rebuilds
   the 3/2/2 accents from the tempo, and Loop start / Loop end (or the fields) move the
   loop. Apply writes it and renders again, so you can hear and see the result.
+- **Volume**: how loud the song plays in game (0-255; the game's course music uses
+  50-85), with its loudness next to 1-1's music. **Match the game's loudness** sets it
+  for you. The Player plays the song before this volume, so go by the numbers.
 
 The same editor works on the game's own songs.
 
@@ -219,12 +222,14 @@ the game's own sounds byte for byte.
 1. Install the archive: `romfs/Sound/Sound.bfsar` in your mod
    (Atmosphère: `atmosphere/contents/0100EA80032EA000/romfs/Sound/Sound.bfsar`).
 2. Install the nsmbud-reverse mod (its `subsdk0` and exefs patch).
-3. In the level editor, place a **Custom Music** sprite (785, "Level Controllers") in
-   each area that should play the song. Set the slot, and which of time running low,
-   Yoshi, Baby Yoshi and an event should hand back to the area's own music.
+3. In the level editor, place a **Custom Music** sprite (785, "Level Controllers")
+   inside each zone that should play the song. Set the slot, and which of time running
+   low, Yoshi, Baby Yoshi and an event should hand back to the zone's own music.
 
-The song replaces the area's music from the moment the level starts. When a rule
-says it should stop, the area's own music fades in, and back again later.
+The song replaces the zone's music from the moment the level starts. It only applies
+while a player is in the sprite's zone, so other zones keep their own music (or their own
+sprite's song); a sprite outside every zone applies to the whole area. When a rule says
+it should stop, the zone's own music fades in, and back again later.
 
 ## 8. What the tool builds
 

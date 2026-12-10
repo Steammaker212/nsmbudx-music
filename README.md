@@ -184,18 +184,25 @@ added music to a few minutes in total. A 98-second stereo song adds about 5 MB.
 
 ### Use it in a level
 
-With the nsmbud-reverse mod installed, place a **Custom Music** sprite (785) anywhere in an area
-(Yaz0moto, the steam-dx patch, "Level Controllers"):
+With the nsmbud-reverse mod installed, place a **Custom Music** sprite (785) inside the zone that should
+play the song (Yaz0moto, the steam-dx patch, "Level Controllers"). It only applies while a
+player is in that zone, so each zone can have its own sprite and song; placed outside every
+zone it applies to the whole area.
 
 | Setting | |
 |---|---|
 | Slot | 0-99: plays `CUSTOM_BGM_nn` (the Studio lists each song's slot) |
-| Keep playing when time runs low | keeps the same song. Not needed when you added `CUSTOM_BGM_nn_FAST`: the sprite switches to it by itself. Off, without one: the area's own hurry-up music |
-| Keep playing while riding Yoshi | not needed for a song with a Yoshi layer: it always stays, and the game turns the layer on. Off, without a layer: the area's own music, with Yoshi's drums |
-| Keep playing while carrying a Baby Yoshi | off: the area's own music, with the Baby Yoshi chorus |
+| Keep playing when time runs low | keeps the same song. Not needed when you added `CUSTOM_BGM_nn_FAST`: the sprite switches to it by itself. Off, without one: the zone's own hurry-up music |
+| Keep playing while riding Yoshi | not needed for a song with a Yoshi layer: it always stays, and the game turns the layer on. Off, without a layer: the zone's own music, with Yoshi's drums |
+| Keep playing while carrying a Baby Yoshi | off: the zone's own music, with the Baby Yoshi chorus |
 | Event | plays only while this event is on (0 = always) |
 
-When the song should stop (Yoshi, time, event), the area's own music fades in, and back.
+When the song should stop (Yoshi, time, event, or the players leave the zone), the zone's
+own music fades in, and back.
+
+**Volume**: the Player's **Volume** row sets how loud the song plays in game (0-255, the
+game's course music uses 50-85) and shows how loud that is next to 1-1's music; **Match
+the game's loudness** sets it for you. The same field is under Properties.
 The enemies dance to the song's own beat and bahs. The sprite knows what the song was
 made with from flags the tool stores with it (above the BPM in user param 0).
 
