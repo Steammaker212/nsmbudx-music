@@ -137,6 +137,36 @@ def test_layers_keep_the_beat(bf):
     assert [l["track"] for l in beat.layer_tracks(c, c.sounds[-1])] == [1]
 
 
+def test_same_request_runs_once():
+    import threading, time
+    from nsmbudx_music.studio import server
+    calls, out = [], []
+
+    def slow():
+        calls.append(1)
+        time.sleep(0.3)
+        return len(calls)
+
+    ts = [threading.Thread(target=lambda: out.append(server._single_flight(("POST", "/x", "", "{}"), slow)))
+          for _ in range(4)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    assert calls == [1] and out == [1, 1, 1, 1]
+    assert server._single_flight(("POST", "/x", "", "{}"), slow) == 2   # runs again once finished
+
+    gate = threading.Event()
+    server.REQUEST.key = ("GET", "/api/course", '{"index": "1"}', "{}")
+    try:
+        a = server.start_job("one", lambda job: gate.wait(5))
+        b = server.start_job("one", lambda job: gate.wait(5))
+    finally:
+        server.REQUEST.key = None
+        gate.set()
+    assert a["id"] == b["id"]
+
+
 @needs_archive
 def test_loudness_follows_the_volume():
     from nsmbudx_music.studio import server

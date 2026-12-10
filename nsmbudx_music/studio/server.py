@@ -31,8 +31,8 @@ GROUP_LOAD_FLAGS = {1: "sequence", 2: "wave sound set", 4: "bank", 8: "wave arch
 
 
 class Job:
-    def __init__(self, title):
-        self.id, self.title = uuid.uuid4().hex[:12], title
+    def __init__(self, title, key=None):
+        self.id, self.title, self.key = uuid.uuid4().hex[:12], title, key
         self.state, self.log, self.result, self.error, self.started = "running", [], None, None, time.time()
 
     def json(self):
@@ -256,11 +256,20 @@ class ApiError(Exception):
 
 PROJECT = Project()
 JOBS = {}
+JOBS_LOCK = threading.Lock()
+REQUEST = threading.local()     # .key: the request being handled (see Handler.handle_one)
 
 
 def start_job(title, fn):
-    job = Job(title)
-    JOBS[job.id] = job
+    """Run `fn(job)` in the background. The same request while its job still runs gets
+    that job back instead of a second one."""
+    key = getattr(REQUEST, "key", None)
+    with JOBS_LOCK:
+        running = next((j for j in JOBS.values() if key and j.key == key and j.state == "running"), None)
+        if running:
+            return running.json()
+        job = Job(title, key)
+        JOBS[job.id] = job
 
     def run():
         try:
@@ -922,8 +931,10 @@ class Handler(BaseHTTPRequestHandler):
             n = int(self.headers.get("Content-Length") or 0)
             if n:
                 body = json.loads(self.rfile.read(n))
+        key = (method, u.path, json.dumps({k: v for k, v in q.items() if k != "t"}, sort_keys=True),
+               json.dumps(body, sort_keys=True))
         try:
-            out = fn(q, body)
+            out = _single_flight(key, lambda: fn(q, body))
         except (ApiError, ValueError, KeyError, IndexError) as e:
             msg = str(e).strip("'\"") or type(e).__name__
             return self._send(400, "application/json", json.dumps({"error": msg}).encode())
@@ -939,6 +950,37 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         self.handle_one("POST")
+
+
+INFLIGHT = {}
+INFLIGHT_LOCK = threading.Lock()
+
+
+def _single_flight(key, call):
+    """Run `call` once for identical requests that arrive while it runs (a double click on
+    Render, Apply or Save): the later ones wait and get the same answer."""
+    with INFLIGHT_LOCK:
+        entry = INFLIGHT.get(key)
+        owner = entry is None
+        if owner:
+            entry = INFLIGHT[key] = {"done": threading.Event()}
+    if owner:
+        REQUEST.key = key
+        try:
+            entry["out"] = (True, call())
+        except Exception as e:
+            entry["out"] = (False, e)
+        finally:
+            REQUEST.key = None
+            with INFLIGHT_LOCK:
+                INFLIGHT.pop(key, None)
+            entry["done"].set()
+    else:
+        entry["done"].wait()
+    ok, out = entry["out"]
+    if not ok:
+        raise out
+    return out
 
 
 def _json_default(o):
