@@ -231,6 +231,23 @@ while a player is in the sprite's zone, so other zones keep their own music (or 
 sprite's song); a sprite outside every zone applies to the whole area. When a rule says
 it should stop, the zone's own music fades in, and back again later.
 
+### Changing the game's own sounds
+
+Every sound (voices, sound effects, jingles, music) has an **Export and replace** card in
+its Player tab, under the render:
+
+- **Export WAV…** saves what you hear, minus the tracks you muted, with the loop in a
+  smpl chunk if the sound loops.
+- The table lists the waves the sound plays. Each one can be played, exported as it is
+  stored, or replaced with a WAV or a Switch BFWAV.
+- **Plays at** says how much higher or lower the sound plays the wave. With "keep my
+  file's pitch" ticked, the new wave is stored so this sound plays your file at its own
+  pitch.
+- **Also used by** lists the other sounds that can play the same wave; they change too.
+  A sequence cuts each note at its own length, so a much longer wave may be cut short.
+
+Save, then copy Sound.bfsar to the SD card as for new music.
+
 ## 8. What the tool builds
 
 Each added song is built the way the game builds its own course music:

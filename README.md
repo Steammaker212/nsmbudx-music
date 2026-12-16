@@ -68,6 +68,11 @@ on 127.0.0.1.
 - **Bank editor**: instruments, key and velocity regions (wave, original key, volume,
   pan, pitch, attack, decay, sustain, hold, release), with a piano to play them
   (mouse, or the A-K keys).
+- **Export and replace** (Player tab, every sound: music, voices, sound effects): export
+  what the sound plays as a WAV (with its loop), and see the waves it plays, how much
+  higher or lower it plays them, and which other sounds use the same wave. Replace a wave
+  with a WAV or a Switch BFWAV; "keep my file's pitch" makes it sound like your file even
+  where the sound plays the wave transposed.
 - **Waves**: play, export to WAV and replace any wave of a wave archive.
 - **Groups**: what each group loads, and its load flags.
 - **Hex** view of any file.
