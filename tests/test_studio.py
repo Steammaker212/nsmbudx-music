@@ -168,6 +168,42 @@ def test_same_request_runs_once():
 
 
 @needs_archive
+def test_any_sound_exports_and_its_waves_are_known(tmp_path):
+    from nsmbudx_music.audio import read_wav
+    from nsmbudx_music.studio import server
+    server.PROJECT.load(open(BFSAR, "rb").read(), BFSAR)
+    sounds = server.PROJECT.bf.sounds
+    wsd = next(i for i, s in enumerate(sounds) if s.label == "SE_VOC_YS_GOKUN")
+    sfx = next(i for i, s in enumerate(sounds) if s.kind == "SEQ" and s.label.startswith("SE_"))
+    for i in (wsd, sfx):
+        _, res = server.PROJECT.render_sound(i)
+        assert res.waves, sounds[i].label
+        users = server.PROJECT.wave_users()
+        assert all(sounds[i].label in users[k] for k in res.waves)
+        out = tmp_path / f"{i}.wav"
+        r = server.export_sound(i, str(out))
+        pcm, rate, _ = read_wav(str(out))
+        assert rate == res.rate and abs(len(pcm) / rate - r["seconds"]) < 1e-3 and np.abs(pcm).max() > 0
+
+
+@needs_archive
+def test_replaced_wave_keeps_the_files_pitch(tmp_path):
+    from nsmbudx_music.audio import write_wav
+    from nsmbudx_music.studio import server
+    server.PROJECT.load(open(BFSAR, "rb").read(), BFSAR)
+    wav = tmp_path / "new.wav"
+    write_wav(str(wav), (np.sin(np.arange(22050) * 0.05) * 8000).astype(np.int16)[:, None], 22050)
+    server.REQUEST.key = None
+    job = server.api_wave_replace({}, {"warc": 0, "wave": 0, "path": str(wav), "pitch": 1.5})
+    import time
+    while server.JOBS[job["id"]].state == "running":
+        time.sleep(0.05)
+    assert server.JOBS[job["id"]].state == "done", server.JOBS[job["id"]].error
+    blob = server.PROJECT.ed.files[server.PROJECT.bf.wavearcs[0]["file"]]
+    assert F.fwav_info(fwav.fwar_waves(blob)[0])["rate"] == 14700
+
+
+@needs_archive
 def test_loudness_follows_the_volume():
     from nsmbudx_music.studio import server
     server.PROJECT.load(open(BFSAR, "rb").read(), BFSAR)

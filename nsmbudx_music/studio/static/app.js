@@ -496,6 +496,7 @@ function drawPlayer(sec) {
 
   const notesCard = h("div", { class: "card" }, h("h3", {}, "Notes"), h("canvas", { height: 120, id: "roll" }));
   sec.append(notesCard);
+  sec.append(soundFilesCard(sec));
   if (it.kind === "SEQ" && it.course) courseCards(sec, meta);
 
   function drawTracks() {
@@ -1106,6 +1107,64 @@ function openAddMusic(preset = {}) {
   } catch (e) { toast(e.message, "bad"); }
 })();
 
+
+/* ---------------------------------------------------------------- any sound: export, replace */
+const semis = x => `${x > 0 ? "+" : ""}${x.toFixed(1)}`;
+function soundFilesCard(sec) {
+  const it = S.item;
+  const list = h("div", {}, h("span", { class: "dim" }, "Finding the waves it plays…"));
+  const exportB = h("button", { class: "btn small accent", onclick: guard(async () => {
+    const mute = [...(Audio.solo != null ? S.render.tracks.filter(t => t !== Audio.solo) : Audio.muted || [])];
+    const r = await api("/api/sound/export", { method: "POST", body: { index: it.index, mute } });
+    if (r && !r.cancelled) toast(`Exported ${r.path} (${r.seconds.toFixed(3)} s${r.loop ? ", with its loop" : ""})`, "good");
+  }) }, "Export WAV…");
+  const card = h("div", { class: "card" }, h("h3", {}, "Export and replace"),
+    h("p", { class: "help" }, "Export saves what you hear here (the tracks you muted stay out) as a WAV, with the loop in it if the sound loops. " +
+      "To change the sound, replace the waves it plays: a WAV (its loop from a smpl chunk) or a Switch BFWAV. " +
+      "Other sounds that use the same wave change too, so they are listed first. A sequence cuts each note at its own length, so a longer wave may be cut short."),
+    h("div", { class: "seq-bar" }, exportB), list);
+  (async () => {
+    let W;
+    try { W = await api("/api/sound/waves", { params: { index: it.index } }); }
+    catch (e) { list.textContent = e.message; return; }
+    if (S.item !== it) return;
+    list.innerHTML = "";
+    if (!W.waves.length) { list.append(h("p", { class: "dim" }, "It plays no wave (a silent or control sound).")); return; }
+    const t = h("table", { class: "tbl" }, h("tr", {}, ...["Wave", "Length", "Plays at", "Also used by", ""].map(x => h("th", {}, x))));
+    for (const w of W.waves) {
+      const name = `${w.warcLabel || "WARC " + w.warc} #${w.wave}`;
+      const pitchTxt = w.pitch != null
+        ? (Math.abs(w.semitones[0]) < 0.05 ? "its own pitch" : `${semis(w.semitones[0])} semitones`)
+        : `${semis(w.semitones[0])} to ${semis(w.semitones[1])} semitones (${w.notes} notes)`;
+      const keepPitch = h("input", { type: "checkbox", checked: w.pitch != null && Math.abs(w.semitones[0]) >= 0.05 });
+      const keepLbl = w.pitch != null && Math.abs(w.semitones[0]) >= 0.05
+        ? h("label", { class: "chk", title: "The sound plays this wave faster or slower than recorded. Ticked, the new file plays at its own pitch in this sound." }, keepPitch, "keep my file's pitch") : null;
+      const others = w.otherCount
+        ? h("span", { title: w.others.join("\n") + (w.otherCount > w.others.length ? `\n… ${w.otherCount - w.others.length} more` : "") }, `${w.otherCount} other sound${w.otherCount > 1 ? "s" : ""}`)
+        : h("span", { class: "dim" }, "only this sound");
+      const replace = guard(async () => {
+        if (w.otherCount && !confirm(`${name} is also used by ${w.otherCount} other sound(s):\n\n${w.others.slice(0, 12).join("\n")}${w.otherCount > 12 ? "\n…" : ""}\n\nThey will play the new file too. Replace it?`)) return;
+        const body = { warc: w.warc, wave: w.wave, keepLoop: true };
+        if (keepLbl && keepPitch.checked) body.pitch = w.pitch;
+        const r = await api("/api/wave/replace", { method: "POST", body });
+        if (!r || r.cancelled) return;
+        toast(`Replaced ${name}. Rendering again…`, "good"); S.summary.dirty = true;
+        $$(".tab").forEach(x => x.dataset.for = "");
+        await doRender($("#tab-player"));
+      });
+      t.append(h("tr", {},
+        h("td", {}, h("a", { onclick: () => select("wavearc", w.warc, "waves") }, name)),
+        h("td", {}, w.seconds != null ? `${w.seconds.toFixed(3)} s · ${w.rate} Hz${w.loop ? " · loops" : ""}` : "—"),
+        h("td", {}, pitchTxt), h("td", {}, others),
+        h("td", {}, h("div", { class: "states" },
+          h("button", { class: "btn small", onclick: guard(async () => { await Audio.load({ 0: audioUrl("/api/wave", { warc: w.warc, wave: w.wave }) }, { label: name, loop: null }); Audio.play(0); }) }, "▶"),
+          h("button", { class: "btn small", onclick: guard(async () => { const r = await api("/api/wave/export", { method: "POST", body: { warc: w.warc, wave: w.wave } }); if (!r.cancelled) toast("Exported " + r.path, "good"); }) }, "Export wave"),
+          h("button", { class: "btn small", onclick: replace }, "Replace…"), keepLbl))));
+    }
+    list.append(t);
+  })();
+  return card;
+}
 
 /* ---------------------------------------------------------------- course music: states, beat, loop */
 async function courseCards(sec, meta) {

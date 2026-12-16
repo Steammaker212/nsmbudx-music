@@ -116,6 +116,12 @@ class Result:
         self.var_ticks = []       # sequencer tick of each variable write
         self.loop_ticks = None    # (start, end) of the beat track's loop in ticks
         self.tempo = []           # (time, bpm, timebase)
+        self.waves = {}           # (wave archive index, wave) -> {track: [pitch factors played]}
+
+    def played(self, warc, index, track, factor):
+        """Note that `track` played wave `index` of wave archive `warc` at `factor` x its
+        own speed (1.0: as recorded)."""
+        self.waves.setdefault((warc & 0xFFFFFF, index), {}).setdefault(track, []).append(factor)
 
     def mix(self, mute=()):
         n = max((len(b) for b in self.tracks.values()), default=0)
@@ -210,6 +216,7 @@ class Sequencer:
                     v.end = None
                     voices.append(v)
                     res.notes.append([now, track.no, key, vel, None])
+                    res.played(warc, index, track.no, v.ratio * self.rate / wave["rate"])
                     v.offset = len(res.notes) - 1
                     if v.remaining < 0 and wave["loop"] and held_loop is None:
                         r = wave["rate"] * v.ratio * self.rate / wave["rate"]   # source samples/s
@@ -498,7 +505,8 @@ def render_wave_sound(bf, sound, waves=None, rate=RATE, max_seconds=MAX_SECONDS)
             note = ws["notes"][e["note"]]
             if note["wave"] >= len(wsd.waves):
                 continue
-            wave = waves.get(*wsd.waves[note["wave"]])
+            warc, index = wsd.waves[note["wave"]]
+            wave = waves.get(warc, index)
             if wave is None:
                 continue
             v = Voice()
@@ -516,6 +524,7 @@ def render_wave_sound(bf, sound, waves=None, rate=RATE, max_seconds=MAX_SECONDS)
             end = max(end, v.end if v.end is not None else v.start + dur)
             voices.append(v)
             res.notes.append([v.start, tno, 60, 127, None])
+            res.played(warc, index, tno, v.ratio * rate / wave["rate"])
     res.loop = held_loop
     end = held_loop[1] if held_loop else min(end, max_seconds)
     Sequencer(bf, waves, rate)._synth(res, voices, end, tails=held_loop is None)

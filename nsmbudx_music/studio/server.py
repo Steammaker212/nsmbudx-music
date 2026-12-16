@@ -128,6 +128,27 @@ class Project:
                           "k": blob_kind})
         return items
 
+    def wave_users(self):
+        """{(wave archive index, wave): [labels of the sounds that can play it]}: a wave
+        sound plays its one wave, a sequence any wave of its banks."""
+        with self.lock:
+            if getattr(self, "_wave_users", (None,))[0] == self.version:
+                return self._wave_users[1]
+            bf, out = self.bf, {}
+            bank_waves = [F.fbnk_waves(bf.file_bytes(b["file"])) for b in bf.banks]
+            for s in bf.sounds:
+                if s.kind == "WSD":
+                    ws = F.fwsd_sound_waves(bf.file_bytes(s.file_id), s.detail["index"])
+                elif s.kind == "SEQ":
+                    ws = [w for b in s.detail["banks"] if b >> 24 == 3 and (b & 0xFFFFFF) < len(bank_waves)
+                          for w in bank_waves[b & 0xFFFFFF]]
+                else:
+                    continue
+                for warc, k in {(w & 0xFFFFFF, k) for w, k in ws}:
+                    out.setdefault((warc, k), []).append(s.label)
+            self._wave_users = (self.version, out)
+            return out
+
     def file_users(self):
         bf, out = self.bf, {}
         for s in bf.sounds:
@@ -539,7 +560,15 @@ def api_wave_replace(q, body):
             pcm, rate, loop = read_wav(path)
             old = F.fwav_info(waves[k])
             keep = body.get("keepLoop") and old["loop"]
-            new = pcm_to_fwav(pcm, rate, loop if loop is not None else (0 if keep else None),
+            # A sound that plays this wave `pitch` x faster than recorded plays the new one
+            # at the file's own pitch if the wave says it was recorded at rate / pitch.
+            pitch = float(body.get("pitch") or 1.0)
+            if not 0.05 < pitch < 20:
+                raise ApiError("pitch out of range")
+            stored = max(1000, min(192000, round(rate / pitch)))
+            if stored != rate:
+                job.log.append(f"stored at {stored} Hz so it plays at {rate} Hz")
+            new = pcm_to_fwav(pcm, stored, loop if loop is not None else (0 if keep else None),
                               loop is not None or bool(keep), log=job.log.append)[0]
         waves[k] = new
         with PROJECT.lock:
@@ -547,6 +576,63 @@ def api_wave_replace(q, body):
             PROJECT.changed()
         return {"ok": True}
     return start_job("Replacing wave", work)
+
+
+# --- any sound: what it plays, export, replace --------------------------------
+def api_sound_waves(q, body):
+    """The waves a sound plays (from a render), how fast it plays them and which other
+    sounds can play them too."""
+    PROJECT.require()
+    index = int(q["index"])
+
+    def work(job):
+        PROJECT.sync()
+        s = PROJECT.bf.sounds[index]
+        job.log.append(f"rendering {s.label}")
+        _, res = PROJECT.render_sound(index)
+        users = PROJECT.wave_users()
+        out = []
+        for (warc, k), tracks in sorted(res.waves.items()):
+            w = PROJECT.waves.get(0x05000000 | warc, k)
+            factors = [f for fs in tracks.values() for f in fs]
+            lo, hi = min(factors), max(factors)
+            one = hi - lo < 0.005 * hi
+            others = [u for u in users.get((warc, k), []) if u != s.label]
+            out.append({"warc": warc, "wave": k, "warcLabel": PROJECT.label_of(0x05000000 | warc),
+                        "tracks": sorted(tracks), "notes": len(factors),
+                        "seconds": round(w["samples"] / w["rate"], 3) if w else None,
+                        "rate": w["rate"] if w else None, "loop": bool(w and w["loop"]),
+                        "pitch": round((lo + hi) / 2, 4) if one else None,
+                        "semitones": [round(12 * np.log2(lo), 2), round(12 * np.log2(hi), 2)],
+                        "others": others[:40], "otherCount": len(others)})
+        return {"index": index, "label": s.label, "kind": s.kind, "waves": out}
+    return start_job("Finding the waves", work)
+
+
+def api_sound_export(q, body):
+    """Save what a sound plays (its tracks minus `mute`) as a WAV; a loop goes in a smpl
+    chunk and the file ends at the loop end."""
+    PROJECT.require()
+    index = int(body["index"])
+    s = PROJECT.bf.sounds[index]
+    path = dialogs.save_file("wav", "Export sound as", f"{s.label}.wav")
+    if not path:
+        return {"cancelled": True}
+    mute = {int(t) for t in body.get("mute") or ()}
+    return start_job("Exporting", lambda job: export_sound(index, path, mute))
+
+
+def export_sound(index, path, mute=()):
+    PROJECT.sync()
+    _, res = PROJECT.render_sound(index)
+    pcm = res.mix(set(mute))
+    loop = None
+    if res.loop:
+        loop = (int(round(res.loop[0] * res.rate)), int(round(res.loop[1] * res.rate)))
+        pcm = pcm[:loop[1]]
+    pcm = (np.clip(pcm, -1.0, 1.0) * 32767).astype(np.int16)
+    write_wav(path, pcm, res.rate, *(loop or (None, None)))
+    return {"path": path, "seconds": round(len(pcm) / res.rate, 3), "loop": loop is not None}
 
 
 def api_group(q, body):
@@ -881,6 +967,8 @@ ROUTES = {
     ("POST", "/api/bahs"): api_bahs,
     ("POST", "/api/music/add"): api_music_add,
     ("POST", "/api/music/remove"): api_music_remove,
+    ("GET", "/api/sound/waves"): api_sound_waves,
+    ("POST", "/api/sound/export"): api_sound_export,
     ("GET", "/api/course"): api_course,
     ("POST", "/api/course/beat"): api_course_beat,
     ("POST", "/api/course/layer"): api_course_layer,
