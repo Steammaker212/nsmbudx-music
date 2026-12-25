@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, urlparse
 
 import numpy as np
 
-from .. import __version__, banks, beat, edit, fwav, info, render, seq
+from .. import __version__, banks, beat, bulk, edit, fwav, info, render, seq
 from .. import formats as F
 from ..audio import estimate_beat, match_length, pcm_to_fwav, read_wav, write_wav
 from ..bfsar import Bfsar
@@ -930,6 +930,108 @@ def api_course_layer(q, body):
     return start_job("Removing the layer" if remove else "Setting the layer", work)
 
 
+def api_pick_folder(q, body):
+    path = dialogs.pick_folder(body.get("title", "Choose a folder"))
+    return {"path": path}
+
+
+def api_bulk_export(q, body):
+    PROJECT.require()
+    out_dir = (body.get("outDir") or "").strip().strip('"')
+    if not out_dir:
+        out_dir = dialogs.pick_folder("Export to folder")
+    if not out_dir:
+        return {"cancelled": True}
+    out_dir = os.path.abspath(os.path.expandvars(out_dir))
+    target = body.get("target", "sounds")
+    fmt = body.get("fmt", "wav")
+    mode = body.get("mode", "render")
+    mute = [int(t) for t in (body.get("mute") or ())]
+
+    def work(job):
+        PROJECT.sync()
+        if target == "wavearc":
+            wi = int(body["warc"])
+            return bulk.export_wavearc(PROJECT.bf, wi, out_dir, fmt=fmt, log=job.log.append)
+        if target == "wavearcs":
+            indices = [int(i) for i in body.get("indices", range(len(PROJECT.bf.wavearcs)))]
+            return bulk.export_wavearcs(PROJECT.bf, indices, out_dir, fmt=fmt,
+                                        subfolders=bool(body.get("subfolders", True)), log=job.log.append)
+        indices = [int(i) for i in body.get("indices") or ()]
+        if not indices:
+            raise ApiError("no sounds selected to export")
+        return bulk.export_sounds(PROJECT.bf, indices, out_dir, mode=mode, fmt=fmt,
+                                  mute=mute, waves_cache=PROJECT.waves, log=job.log.append)
+    return start_job("Bulk exporting", work)
+
+
+def api_bulk_scan(q, body):
+    PROJECT.require()
+    folder = (body.get("folder") or "").strip().strip('"')
+    if not folder:
+        folder = dialogs.pick_folder("Choose folder to import from")
+    if not folder:
+        return {"cancelled": True}
+    folder = os.path.abspath(os.path.expandvars(folder))
+    kind = body.get("kind", "replace")
+    warc = body.get("warc")
+    warc = None if warc is None else int(warc)
+    recursive = bool(body.get("recursive", True))
+    start_slot = body.get("startSlot")
+    start_slot = None if start_slot is None or start_slot == "" else int(start_slot)
+
+    def work(job):
+        PROJECT.sync()
+        job.log.append(f"scanning {os.path.basename(folder) or folder}")
+        if kind == "add":
+            return bulk.scan_add_music(PROJECT.bf, folder, start_slot=start_slot)
+        return bulk.scan_replace(PROJECT.bf, folder, warc_index=warc, recursive=recursive)
+    return start_job("Scanning folder", work)
+
+
+def api_bulk_replace(q, body):
+    PROJECT.require()
+    items = body.get("items") or []
+    if not items:
+        raise ApiError("no items selected to replace")
+    keep_loop = bool(body.get("keepLoop", True))
+    keep_pitch = bool(body.get("keepPitch", True))
+    silence_others = bool(body.get("silenceOthers", False))
+
+    def work(job):
+        with PROJECT.lock:
+            PROJECT.sync()
+            res = bulk.apply_replace(PROJECT.bf, PROJECT.ed, items, keep_loop=keep_loop,
+                                     keep_pitch=keep_pitch, silence_others=silence_others, log=job.log.append)
+            if res["newData"] is not None:
+                PROJECT.load(res["newData"], PROJECT.path)
+                PROJECT.dirty = True
+            elif res["replaced"] > 0:
+                PROJECT.changed()
+        return {"replaced": res["replaced"], "added": res["added"], "wavearcs": res["wavearcs"],
+                "errors": res["errors"], "summary": PROJECT.summary()}
+    return start_job("Bulk replacing", work)
+
+
+def api_bulk_add(q, body):
+    PROJECT.require()
+    items = body.get("items") or []
+    if not items:
+        raise ApiError("no songs selected to add")
+    volume = max(0, min(255, int(body.get("volume", 80))))
+    loop = bool(body.get("loop", True))
+
+    def work(job):
+        with PROJECT.lock:
+            PROJECT.sync()
+            res = bulk.apply_add_music(PROJECT.bf, items, volume=volume, loop=loop, log=job.log.append)
+            if res["data"] is not None:
+                PROJECT.load(res["data"], PROJECT.path)
+                PROJECT.dirty = True
+        return {"added": res["added"], "errors": res["errors"], "summary": PROJECT.summary()}
+    return start_job("Bulk adding music", work)
+
+
 def api_job(q, body):
     job = JOBS.get(q["id"])
     if job is None:
@@ -963,6 +1065,11 @@ ROUTES = {
     ("POST", "/api/wave/replace"): api_wave_replace,
     ("POST", "/api/group"): api_group_flags,
     ("POST", "/api/pick"): api_pick,
+    ("POST", "/api/pick/folder"): api_pick_folder,
+    ("POST", "/api/bulk/export"): api_bulk_export,
+    ("POST", "/api/bulk/scan"): api_bulk_scan,
+    ("POST", "/api/bulk/replace"): api_bulk_replace,
+    ("POST", "/api/bulk/add"): api_bulk_add,
     ("POST", "/api/analyze"): api_analyze,
     ("POST", "/api/bahs"): api_bahs,
     ("POST", "/api/music/add"): api_music_add,

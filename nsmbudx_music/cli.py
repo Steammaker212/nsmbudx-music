@@ -23,7 +23,7 @@ reverse-engineering/FindingsI/AUDIO.md):
 """
 import argparse, os, re, sys
 from .bfsar import Bfsar, dump_csv, summary
-from . import edit, formats as F, fwav
+from . import bulk, edit, formats as F, fwav
 from .audio import estimate_beat, match_length, pcm_to_fwav, read_wav, silent_wave, wav_to_fwav, write_wav
 
 # SndBgmMgr course music tables in main v1.0.0 (32-bit): {name, id} x 30, 1-based.
@@ -269,6 +269,54 @@ def cmd_remove(m, name, out):
     print(f"removed {edit.custom_label(name)} -> {out}")
 
 
+def cmd_bulk_export(m, out_dir, rx, wavearcs, do_render, fmt, mute):
+    if wavearcs:
+        indices = [i for i in range(len(m.bf.wavearcs))
+                   if not rx or re.search(rx, bulk.warc_label(m.bf, i))]
+        r = bulk.export_wavearcs(m.bf, indices, out_dir, fmt=fmt, subfolders=len(indices) > 1, log=print)
+    else:
+        indices = [i for i, s in enumerate(m.bf.sounds)
+                   if s.kind in ("SEQ", "WSD") and (not rx or re.search(rx, s.label))]
+        mute_set = [int(t) for t in mute.split(",") if t]
+        r = bulk.export_sounds(m.bf, indices, out_dir, mode="render" if do_render else "layers",
+                               fmt=fmt, mute=mute_set, log=print)
+    print(f"exported {r['exported']} file(s) to {out_dir}")
+    for err in r.get("errors") or ():
+        print(f"  error: {err}", file=sys.stderr)
+
+
+def cmd_bulk_replace(m, in_dir, out, warc, keep_loop, keep_pitch, silence_others, dry_run):
+    warc_idx = None
+    if warc is not None:
+        if warc.isdigit():
+            warc_idx = int(warc)
+        else:
+            warc_idx = next((i for i in range(len(m.bf.wavearcs))
+                             if bulk.warc_label(m.bf, i).lower() == warc.lower()), None)
+        if warc_idx is None or not 0 <= warc_idx < len(m.bf.wavearcs):
+            sys.exit(f"no wave archive {warc}")
+    plan = bulk.scan_replace(m.bf, in_dir, warc_index=warc_idx)
+    print(f"matched {len(plan['matched'])} file(s), {len(plan['unmatched'])} unmatched")
+    for it in plan["matched"]:
+        warn = f" [{it['warning']}]" if it.get("warning") else ""
+        print(f"  {it['file']} -> {it['target']}{warn}")
+    for u in plan["unmatched"]:
+        print(f"  skip {u['file']}: {u['reason']}")
+    if dry_run or not plan["matched"]:
+        return
+    if not out:
+        sys.exit("-o/--out is required unless --dry-run is set")
+    ed = edit.Editor(m.bf)
+    res = bulk.apply_replace(m.bf, ed, plan["matched"], keep_loop=keep_loop,
+                             keep_pitch=keep_pitch, silence_others=silence_others, log=print)
+    data = res["newData"] if res["newData"] is not None else ed.build()
+    with open(out, "wb") as f:
+        f.write(data)
+    print(f"replaced {res['replaced']} wave(s), added {res['added']} song(s) -> {out} ({len(data):,} bytes)")
+    for err in res.get("errors") or ():
+        print(f"  error: {err}", file=sys.stderr)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("bfsar")
@@ -302,6 +350,20 @@ def main():
     p = sub.add_parser("seq", help="write a sequence file as text"); p.add_argument("target"); p.add_argument("out")
     p = sub.add_parser("seqin", help="assemble sequence text back into the archive")
     p.add_argument("file", type=int); p.add_argument("input"); p.add_argument("-o", "--out", required=True)
+    p = sub.add_parser("bulk-export", help="bulk export sounds or wave archives to a folder")
+    p.add_argument("out"); p.add_argument("regex", nargs="?")
+    p.add_argument("--wavearcs", action="store_true", help="export wave archives instead of sounds")
+    p.add_argument("--render", action="store_true", help="render sounds as played instead of raw layers")
+    p.add_argument("--format", choices=["wav", "bfwav", "both"], default="wav")
+    p.add_argument("--mute", default="", help="tracks to mute when using --render, e.g. 2,3")
+    p = sub.add_parser("bulk-replace", help="bulk replace waves/sounds from a folder of WAV/BFWAV files")
+    p.add_argument("input", help="folder of .wav / .bfwav files")
+    p.add_argument("-o", "--out", help="output .bfsar path (required unless --dry-run)")
+    p.add_argument("--warc", help="target a single wave archive (index or label)")
+    p.add_argument("--no-keep-loop", action="store_true", help="do not keep old wave's loop when WAV has none")
+    p.add_argument("--no-keep-pitch", action="store_true", help="do not adjust sample rate for transposed sounds")
+    p.add_argument("--silence-others", action="store_true", help="silence other layers of replaced course songs")
+    p.add_argument("--dry-run", action="store_true", help="show matched/unmatched files without writing")
     a = ap.parse_args()
     m = Music(a.bfsar)
     if a.cmd == "list":
@@ -321,5 +383,10 @@ def main():
         cmd_seq(m, a.target, a.out)
     elif a.cmd == "seqin":
         cmd_seqin(m, a.file, a.input, a.out)
+    elif a.cmd == "bulk-export":
+        cmd_bulk_export(m, a.out, a.regex, a.wavearcs, a.render, a.format, a.mute)
+    elif a.cmd == "bulk-replace":
+        cmd_bulk_replace(m, a.input, a.out, a.warc, not a.no_keep_loop, not a.no_keep_pitch,
+                         a.silence_others, a.dry_run)
     else:
         cmd_inject(m, a.label, a.layer, a.input, a.out, a.loop_start, a.no_loop, a.silence_others)

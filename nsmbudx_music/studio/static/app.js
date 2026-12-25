@@ -222,10 +222,13 @@ function renderCats() {
       name, h("b", {}, n)));
   }
 }
-function renderList() {
+function filteredItems() {
   const test = CATS.find(c => c[0] === S.cat)[2];
   const q = S.search.toLowerCase();
-  const items = S.tree.filter(it => test(it) && (!q || it.l.toLowerCase().includes(q) || (it.c || "").toLowerCase().includes(q)));
+  return S.tree.filter(it => test(it) && (!q || it.l.toLowerCase().includes(q) || (it.c || "").toLowerCase().includes(q)));
+}
+function renderList() {
+  const items = filteredItems();
   const list = $("#list"); list.innerHTML = "";
   for (const it of items.slice(0, S.limit)) {
     const sel = S.sel && S.sel.s === it.s && S.sel.i === it.i;
@@ -246,7 +249,7 @@ $("#search").oninput = e => { S.search = e.target.value; S.limit = 300; renderLi
 async function refresh(keepSel = true) {
   S.summary = await api("/api/summary");
   const open = S.summary.open;
-  for (const id of ["#btn-save", "#btn-saveas", "#btn-add", "#search"]) $(id).disabled = !open;
+  for (const id of ["#btn-save", "#btn-saveas", "#btn-add", "#btn-bulk", "#search"]) $(id).disabled = !open;
   $("#archive-name").textContent = open ? `${S.summary.path}${S.summary.dirty ? "  •  unsaved changes" : ""}` : "";
   if (open) {
     S.tree = await api("/api/tree");
@@ -272,6 +275,7 @@ $("#btn-saveas").onclick = guard(async () => {
   if (!r.cancelled) { toast(`Saved ${r.path}`, "good"); refresh(); }
 });
 $("#btn-add").onclick = () => openAddMusic({});
+$("#btn-bulk").onclick = () => openBulk("export");
 window.addEventListener("beforeunload", e => { if (S.summary && S.summary.dirty) { e.preventDefault(); e.returnValue = ""; } });
 setInterval(() => { fetch(audioUrl("/api/summary")).catch(() => { }); }, 10000);
 
@@ -786,7 +790,12 @@ async function tabWaves(sec) {
   const it = S.item;
   const W = await api("/api/wavearc", { params: { index: it.index } });
   sec.innerHTML = "";
-  const card = h("div", { class: "card" }, h("h3", {}, `${W.waves.length} waves · file ${W.file}`));
+  const card = h("div", { class: "card" },
+    h("div", { class: "seq-bar", style: "justify-content:space-between" },
+      h("h3", { style: "margin:0" }, `${W.waves.length} waves · file ${W.file}`),
+      h("div", { class: "states" },
+        h("button", { class: "btn small", onclick: () => openBulk("export", { warc: it.index, warcLabel: W.label }) }, "Export all…"),
+        h("button", { class: "btn small accent", onclick: () => openBulk("replace", { warc: it.index, warcLabel: W.label }) }, "Bulk replace…"))));
   const t = h("table", { class: "t" }, h("tr", {}, ...["#", "Length", "Rate", "Ch", "Loop", "Size", ""].map(x => h("th", {}, x))));
   for (const w of W.waves) {
     t.append(h("tr", {}, h("td", {}, w.index), h("td", {}, w.seconds + " s"), h("td", {}, w.rate), h("td", {}, w.channels),
@@ -1106,6 +1115,343 @@ function openAddMusic(preset = {}) {
     if (open && !S.summary.open) await openArchive(open);
   } catch (e) { toast(e.message, "bad"); }
 })();
+
+
+/* ---------------------------------------------------------------- bulk export / replace / add */
+function openBulk(initialTab = "export", preset = {}) {
+  if (!S.summary || !S.summary.open) return;
+  const box = $("#modal-box"); box.innerHTML = ""; $("#modal").classList.remove("hidden");
+  const close = () => { $("#modal").classList.add("hidden"); document.removeEventListener("keydown", onKey); };
+  const onKey = e => { if (e.key === "Escape") close(); };
+  document.addEventListener("keydown", onKey);
+
+  let activeTab = initialTab;
+  const tabBtns = {};
+  const nav = h("nav", { class: "tabs", style: "margin-bottom:12px;border-bottom:1px solid var(--line)" });
+  const body = h("div", {});
+  const foot = h("div", { class: "modal-foot" }, h("button", { class: "btn", onclick: close }, "Close"));
+  box.append(h("h2", {}, "Bulk import / replace & export"), nav, body, foot);
+
+  for (const [id, name] of [["export", "Bulk export"], ["replace", "Bulk replace"], ["add", "Bulk add music"]]) {
+    const b = h("button", { onclick: () => switchTab(id) }, name);
+    tabBtns[id] = b; nav.append(b);
+  }
+
+  const pickFolderInto = (input, title) => guard(async () => {
+    toast("Choose a folder (check the taskbar if the window is behind this one)");
+    const r = await api("/api/pick/folder", { method: "POST", body: { title } });
+    if (r && r.path) input.value = r.path;
+  });
+
+  function switchTab(id) {
+    activeTab = id;
+    for (const [k, b] of Object.entries(tabBtns)) b.classList.toggle("on", k === id);
+    body.innerHTML = "";
+    if (id === "export") renderExport();
+    else if (id === "replace") renderReplace();
+    else renderAdd();
+  }
+
+  function renderExport() {
+    const cur = filteredItems();
+    const curSounds = cur.filter(it => it.s === "sound");
+    const curWarcs = cur.filter(it => it.s === "wavearc");
+    const musicSounds = S.tree.filter(it => it.s === "sound" && it.m);
+    const customSounds = S.tree.filter(it => it.s === "sound" && it.x);
+    const allSounds = S.tree.filter(it => it.s === "sound");
+    const allWarcs = S.tree.filter(it => it.s === "wavearc");
+
+    const scopes = [];
+    if (preset.warc != null) scopes.push(["this_warc", `This wave archive (${preset.warcLabel || "WARC " + preset.warc})`, "wavearc"]);
+    if (curSounds.length) scopes.push(["cur_sounds", `Current sidebar filter (${curSounds.length} sound${curSounds.length === 1 ? "" : "s"})`, "sounds"]);
+    if (curWarcs.length && preset.warc == null) scopes.push(["cur_warcs", `Current sidebar filter (${curWarcs.length} wave archive${curWarcs.length === 1 ? "" : "s"})`, "wavearcs"]);
+    scopes.push(["music", `All music (${musicSounds.length})`, "sounds"]);
+    if (customSounds.length) scopes.push(["custom", `Added music (${customSounds.length})`, "sounds"]);
+    scopes.push(["all_sounds", `All sounds (${allSounds.length})`, "sounds"]);
+    scopes.push(["all_warcs", `All wave archives (${allWarcs.length})`, "wavearcs"]);
+
+    const scopeSel = h("select", {}, ...scopes.map(([v, lbl]) => h("option", { value: v }, lbl)));
+    const modeSel = h("select", {},
+      h("option", { value: "layers" }, "Raw layers / waves (fast, ideal for editing & bulk replace)"),
+      h("option", { value: "render" }, "Rendered WAV (what you hear in the Player, with loop)"));
+    const fmtSel = h("select", {},
+      h("option", { value: "wav" }, "WAV (16-bit PCM with loop)"),
+      h("option", { value: "bfwav" }, "BFWAV (raw Switch wave)"),
+      h("option", { value: "both" }, "Both WAV and BFWAV"));
+    const subChk = h("input", { type: "checkbox", checked: true });
+    const muteNormal = h("input", { type: "checkbox", checked: false });
+    const dirInp = h("input", { type: "text", placeholder: "Choose or paste destination folder…", style: "flex:1" });
+    const browseBtn = h("button", { class: "btn small", onclick: pickFolderInto(dirInp, "Export to folder") }, "Browse…");
+    const goBtn = h("button", { class: "btn accent" }, "Export");
+    const status = h("div", { class: "help", style: "margin-top:8px" });
+
+    const modeLbl = h("label", {}, "Sound mode"), modeRow = h("div", { class: "field-row" }, modeSel);
+    const fmtLbl = h("label", {}, "Format"), fmtRow = h("div", { class: "field-row" }, fmtSel);
+    const optLbl = h("label", {}, "Options"), optRow = h("div", { class: "field-row" });
+
+    const syncOpts = () => {
+      const sc = scopes.find(x => x[0] === scopeSel.value);
+      const isSound = sc[2] === "sounds";
+      modeLbl.classList.toggle("hidden", !isSound); modeRow.classList.toggle("hidden", !isSound);
+      const needsFmt = !isSound || modeSel.value === "layers";
+      fmtLbl.classList.toggle("hidden", !needsFmt); fmtRow.classList.toggle("hidden", !needsFmt);
+      optRow.innerHTML = "";
+      if (sc[2] === "wavearcs") {
+        optLbl.classList.remove("hidden"); optRow.classList.remove("hidden");
+        optRow.append(h("label", { class: "chk" }, subChk, "One subfolder per wave archive"));
+      } else if (isSound && modeSel.value === "render") {
+        optLbl.classList.remove("hidden"); optRow.classList.remove("hidden");
+        optRow.append(h("label", { class: "chk" }, muteNormal, "Mute tracks 2 & 3 (normal state for course music)"));
+      } else {
+        optLbl.classList.add("hidden"); optRow.classList.add("hidden");
+      }
+    };
+    scopeSel.onchange = syncOpts; modeSel.onchange = syncOpts;
+
+    const fields = h("div", { class: "fields" },
+      h("label", {}, "What to export"), h("div", { class: "field-row" }, scopeSel),
+      modeLbl, modeRow, fmtLbl, fmtRow, optLbl, optRow,
+      h("label", {}, "Destination folder"), h("div", { class: "field-row" }, dirInp, browseBtn));
+    syncOpts();
+
+    goBtn.onclick = guard(async () => {
+      const sc = scopes.find(x => x[0] === scopeSel.value);
+      const payload = { outDir: dirInp.value.trim(), fmt: fmtSel.value };
+      if (sc[0] === "this_warc") { payload.target = "wavearc"; payload.warc = preset.warc; }
+      else if (sc[2] === "wavearcs") {
+        payload.target = "wavearcs"; payload.subfolders = subChk.checked;
+        payload.indices = (sc[0] === "cur_warcs" ? curWarcs : allWarcs).map(x => x.i);
+      } else {
+        payload.target = "sounds"; payload.mode = modeSel.value;
+        if (modeSel.value === "render" && muteNormal.checked) payload.mute = [2, 3];
+        const list = sc[0] === "cur_sounds" ? curSounds : sc[0] === "music" ? musicSounds : sc[0] === "custom" ? customSounds : allSounds;
+        payload.indices = list.map(x => x.i);
+      }
+      goBtn.disabled = true; status.textContent = "Exporting…";
+      try {
+        const r = await api("/api/bulk/export", { method: "POST", body: payload });
+        if (!r || r.cancelled) { status.textContent = ""; return; }
+        if (r.outDir && !dirInp.value.trim()) dirInp.value = r.outDir;
+        const parts = [`Exported ${r.exported} file${r.exported === 1 ? "" : "s"} to ${r.outDir}`];
+        if (r.skipped && r.skipped.length) parts.push(`${r.skipped.length} silent/skipped`);
+        if (r.errors && r.errors.length) parts.push(`${r.errors.length} error(s)`);
+        status.textContent = parts.join(" · ");
+        toast(parts[0], r.errors && r.errors.length ? "" : "good");
+      } finally { goBtn.disabled = false; }
+    });
+
+    body.append(
+      h("p", { class: "help" }, "Export many sounds or wave archives at once into a folder. Exported filenames match what Bulk replace expects, so you can edit them and import them straight back."),
+      fields, h("div", { class: "seq-bar", style: "margin-top:12px" }, goBtn), status);
+  }
+
+  function renderReplace() {
+    let warcScope = preset.warc != null ? preset.warc : null;
+    let scanData = null;
+    const dirInp = h("input", { type: "text", placeholder: "Choose or paste folder of .wav / .bfwav files…", style: "flex:1" });
+    const recChk = h("input", { type: "checkbox", checked: true });
+    const keepLoopChk = h("input", { type: "checkbox", checked: true });
+    const keepPitchChk = h("input", { type: "checkbox", checked: true });
+    const silenceChk = h("input", { type: "checkbox", checked: false });
+    const scopeNote = h("span", { class: "dim" });
+    const switchScopeBtn = warcScope != null ? h("button", { class: "btn small", onclick: () => {
+      warcScope = warcScope != null ? null : preset.warc;
+      updateScopeNote();
+      if (dirInp.value.trim()) doScan();
+    } }, "Switch to whole archive") : null;
+    const updateScopeNote = () => {
+      scopeNote.textContent = warcScope != null
+        ? `Target: ${preset.warcLabel || "WARC " + warcScope} (matches wave numbers like 000.wav or ${preset.warcLabel || "WARC"}_000.wav)`
+        : "Target: whole archive (matches <SOUND_LABEL>.wav, <SOUND_LABEL>.<layer>.wav, <WARC_LABEL>_<index>.wav, or <WARC_LABEL>/<index>.wav)";
+      if (switchScopeBtn) switchScopeBtn.textContent = warcScope != null ? "Switch to whole archive" : `Target ${preset.warcLabel || "WARC " + preset.warc} only`;
+    };
+    updateScopeNote();
+
+    const previewEl = h("div", { style: "margin-top:10px" });
+    const doScan = guard(async () => {
+      const r = await api("/api/bulk/scan", { method: "POST", body: { folder: dirInp.value.trim(), kind: "replace", warc: warcScope, recursive: recChk.checked } });
+      if (!r || r.cancelled) return;
+      dirInp.value = r.folder;
+      scanData = r;
+      drawPlan();
+    });
+    const browseBtn = h("button", { class: "btn small", onclick: guard(async () => {
+      await pickFolderInto(dirInp, "Choose folder of WAV / BFWAV files")();
+      if (dirInp.value.trim()) await doScan();
+    }) }, "Browse…");
+    const scanBtn = h("button", { class: "btn small accent", onclick: doScan }, "Scan");
+
+    function drawPlan() {
+      previewEl.innerHTML = "";
+      if (!scanData) return;
+      const matched = scanData.matched || [];
+      const unmatched = scanData.unmatched || [];
+      const checked = new Set(matched.map(m => m.id));
+
+      const applyBtn = h("button", { class: "btn accent", disabled: !matched.length }, `Replace ${matched.length} item${matched.length === 1 ? "" : "s"}`);
+      const updCount = () => {
+        applyBtn.disabled = checked.size === 0;
+        applyBtn.textContent = `Replace ${checked.size} item${checked.size === 1 ? "" : "s"}`;
+      };
+
+      const hasCourse = matched.some(m => m.isCourse && m.otherLayers && m.otherLayers.length);
+      const optsBar = h("div", { class: "states", style: "margin:8px 0" },
+        h("label", { class: "chk" }, keepLoopChk, "Keep old wave's loop if WAV has none"),
+        h("label", { class: "chk" }, keepPitchChk, "Keep file's pitch when sound plays it transposed"),
+        hasCourse ? h("label", { class: "chk", title: "When replacing a course song by label, silence its Yoshi/other layers" }, silenceChk, "Silence other layers (course music)") : null);
+
+      if (matched.length) {
+        const allChk = h("input", { type: "checkbox", checked: true });
+        const rowChks = [];
+        const t = h("table", { class: "t" }, h("tr", {},
+          h("th", { style: "width:28px" }, allChk),
+          h("th", {}, "File"), h("th", {}, "Target"), h("th", {}, "Notes")));
+        allChk.onchange = () => {
+          rowChks.forEach(([id, c]) => { c.checked = allChk.checked; allChk.checked ? checked.add(id) : checked.delete(id); });
+          updCount();
+        };
+        for (const m of matched) {
+          const c = h("input", { type: "checkbox", checked: true });
+          c.onchange = () => { c.checked ? checked.add(m.id) : checked.delete(m.id); allChk.checked = checked.size === matched.length; updCount(); };
+          rowChks.push([m.id, c]);
+          const notes = [];
+          if (m.warning) notes.push(h("span", { class: "warn" }, m.warning));
+          if (m.otherCount) notes.push(h("span", { class: "dim", title: (m.others || []).join("\n") }, `shared with ${m.otherCount} other sound${m.otherCount === 1 ? "" : "s"}`));
+          if (m.pitch != null && Math.abs(m.semitones || 0) >= 0.05) notes.push(h("span", { class: "dim" }, `${semis(m.semitones)} st`));
+          if (m.action === "add_custom") notes.push(h("span", { class: "tag new" }, "add custom"));
+          const noteCell = h("td", {});
+          notes.forEach((n, idx) => { if (idx) noteCell.append(" · "); noteCell.append(n); });
+          t.append(h("tr", {}, h("td", {}, c), h("td", { class: "mono" }, m.file), h("td", {}, m.target), noteCell));
+        }
+        applyBtn.onclick = guard(async () => {
+          const picked = matched.filter(m => checked.has(m.id));
+          applyBtn.disabled = true;
+          try {
+            const r = await api("/api/bulk/replace", {
+              method: "POST", body: {
+                items: picked, keepLoop: keepLoopChk.checked,
+                keepPitch: keepPitchChk.checked, silenceOthers: silenceChk.checked,
+              },
+            });
+            const parts = [];
+            if (r.replaced) parts.push(`Replaced ${r.replaced} wave${r.replaced === 1 ? "" : "s"} across ${r.wavearcs} archive${r.wavearcs === 1 ? "" : "s"}`);
+            if (r.added) parts.push(`added ${r.added} custom song${r.added === 1 ? "" : "s"}`);
+            if (r.errors && r.errors.length) parts.push(`${r.errors.length} error(s)`);
+            toast(parts.join(" · ") || "Nothing changed", r.errors && r.errors.length ? "bad" : "good");
+            await refresh(true);
+            if (S.sel) { $$(".tab").forEach(x => x.dataset.for = ""); select(S.sel.s, S.sel.i, S.tab); }
+            close();
+          } finally { applyBtn.disabled = false; }
+        });
+        previewEl.append(optsBar, h("div", { class: "bulk-table-wrap" }, t), h("div", { class: "seq-bar", style: "margin-top:10px" }, applyBtn));
+      } else {
+        previewEl.append(h("p", { class: "dim" }, "No matching .wav or .bfwav files found in this folder."));
+      }
+
+      if (unmatched.length) {
+        const det = h("details", { style: "margin-top:10px" },
+          h("summary", { class: "dim", style: "cursor:pointer" }, `${unmatched.length} unmatched file${unmatched.length === 1 ? "" : "s"} (will be skipped)`));
+        const ut = h("table", { class: "t" }, h("tr", {}, h("th", {}, "File"), h("th", {}, "Reason")));
+        for (const u of unmatched) ut.append(h("tr", {}, h("td", { class: "mono" }, u.file), h("td", { class: "dim" }, u.reason)));
+        det.append(h("div", { class: "bulk-table-wrap" }, ut));
+        previewEl.append(det);
+      }
+    }
+
+    body.append(
+      h("div", { class: "seq-bar" }, scopeNote, switchScopeBtn),
+      h("div", { class: "field-row" }, dirInp, browseBtn, scanBtn),
+      h("div", { class: "states", style: "margin-top:6px" }, h("label", { class: "chk" }, recChk, "Include subfolders")),
+      previewEl);
+  }
+
+  function renderAdd() {
+    let scanData = null;
+    const dirInp = h("input", { type: "text", placeholder: "Choose or paste folder of WAV songs…", style: "flex:1" });
+    const startSlot = h("input", { type: "number", min: 0, max: 99, placeholder: "auto", style: "width:70px" });
+    const volInp = h("input", { type: "number", min: 0, max: 255, value: 80, style: "width:70px" });
+    const loopChk = h("input", { type: "checkbox", checked: true });
+    const previewEl = h("div", { style: "margin-top:10px" });
+
+    const doScan = guard(async () => {
+      const r = await api("/api/bulk/scan", { method: "POST", body: { folder: dirInp.value.trim(), kind: "add", startSlot: startSlot.value } });
+      if (!r || r.cancelled) return;
+      dirInp.value = r.folder;
+      scanData = r;
+      drawAddPlan();
+    });
+    const browseBtn = h("button", { class: "btn small", onclick: guard(async () => {
+      await pickFolderInto(dirInp, "Choose folder of WAV songs")();
+      if (dirInp.value.trim()) await doScan();
+    }) }, "Browse…");
+    const scanBtn = h("button", { class: "btn small accent", onclick: doScan }, "Scan");
+
+    function drawAddPlan() {
+      previewEl.innerHTML = "";
+      if (!scanData) return;
+      const items = scanData.items || [];
+      if (!items.length) { previewEl.append(h("p", { class: "dim" }, "No .wav files found in this folder.")); return; }
+      const checked = new Set(items.map((_, i) => i));
+      const addBtn = h("button", { class: "btn accent" }, `Add ${items.length} song${items.length === 1 ? "" : "s"}`);
+      const updCount = () => {
+        addBtn.disabled = checked.size === 0;
+        addBtn.textContent = `Add ${checked.size} song${checked.size === 1 ? "" : "s"}`;
+      };
+      const allChk = h("input", { type: "checkbox", checked: true });
+      const rowChks = [];
+      const t = h("table", { class: "t" }, h("tr", {},
+        h("th", { style: "width:28px" }, allChk),
+        h("th", {}, "File"), h("th", {}, "Slot"), h("th", {}, "Hurry"), h("th", {}, "Label"), h("th", {}, "Yoshi layer")));
+      allChk.onchange = () => {
+        rowChks.forEach(([i, c]) => { c.checked = allChk.checked; allChk.checked ? checked.add(i) : checked.delete(i); });
+        updCount();
+      };
+      const existing = new Set(S.tree.filter(x => x.s === "sound").map(x => x.l));
+      items.forEach((it, i) => {
+        const c = h("input", { type: "checkbox", checked: true });
+        c.onchange = () => { c.checked ? checked.add(i) : checked.delete(i); allChk.checked = checked.size === items.length; updCount(); };
+        rowChks.push([i, c]);
+        const sInp = h("input", { type: "number", min: 0, max: 99, value: it.slot, style: "width:62px" });
+        const fChk = h("input", { type: "checkbox", checked: !!it.fast });
+        const lblEl = h("span", { class: "mono" });
+        const updLbl = () => {
+          it.slot = Math.max(0, Math.min(99, parseInt(sInp.value, 10) || 0));
+          it.fast = fChk.checked;
+          it.label = `CUSTOM_BGM_${String(it.slot).padStart(2, "0")}${it.fast ? "_FAST" : ""}`;
+          lblEl.textContent = it.label + (existing.has(it.label) ? " (replaces)" : "");
+          lblEl.className = existing.has(it.label) ? "mono warn" : "mono";
+        };
+        sInp.oninput = updLbl; fChk.onchange = updLbl; updLbl();
+        t.append(h("tr", {}, h("td", {}, c), h("td", { class: "mono" }, it.file), h("td", {}, sInp), h("td", {}, fChk),
+          h("td", {}, lblEl), h("td", { class: "dim" }, it.yoshiFile || "—")));
+      });
+      addBtn.onclick = guard(async () => {
+        const picked = items.filter((_, i) => checked.has(i));
+        addBtn.disabled = true;
+        try {
+          const r = await api("/api/bulk/add", { method: "POST", body: { items: picked, volume: +volInp.value || 80, loop: loopChk.checked } });
+          toast(`Added ${r.added} custom song${r.added === 1 ? "" : "s"}${r.errors && r.errors.length ? ` (${r.errors.length} error(s))` : ""}. Save to write the archive.`,
+            r.errors && r.errors.length ? "bad" : "good");
+          await refresh(false);
+          S.cat = "custom"; renderCats(); renderList();
+          close();
+        } finally { addBtn.disabled = false; }
+      });
+      previewEl.append(h("div", { class: "bulk-table-wrap" }, t), h("div", { class: "seq-bar", style: "margin-top:10px" }, addBtn));
+    }
+
+    body.append(
+      h("p", { class: "help" }, "Add a folder of WAV songs as CUSTOM_BGM_nn slots with automatic tempo & beat detection. Files ending in _fast.wav pair with their song's slot, and _yoshi.wav files attach as the Yoshi layer."),
+      h("div", { class: "field-row" }, dirInp, browseBtn, scanBtn),
+      h("div", { class: "states", style: "margin-top:8px" },
+        h("span", { class: "dim" }, "Start slot:"), startSlot,
+        h("span", { class: "dim" }, "Volume (0–255):"), volInp,
+        h("label", { class: "chk" }, loopChk, "Loop songs")),
+      previewEl);
+  }
+
+  switchTab(activeTab);
+}
 
 
 /* ---------------------------------------------------------------- any sound: export, replace */

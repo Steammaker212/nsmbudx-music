@@ -137,6 +137,9 @@ canvas { display: block; }
 textarea.code { width: 100%; color: var(--text); resize: none; padding: 6px 10px; }
 .seq-bar { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; flex-wrap: wrap; }
 .err { color: var(--red); }
+.warn { color: var(--accent); }
+.bulk-table-wrap { max-height: 320px; overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; margin-top: 8px; }
+.bulk-table-wrap table.t th { position: sticky; top: 0; background: var(--panel); z-index: 1; }
 
 /* bank */
 .piano { position: relative; height: 110px; user-select: none; margin-top: 10px; overflow-x: auto; }
