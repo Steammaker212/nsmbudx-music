@@ -117,3 +117,46 @@ def open_file(kind="any", title="Open", initial=None):
 
 def save_file(kind="any", title="Save as", initial=None):
     return _dialog(True, kind, title, initial)
+
+
+BIF_RETURNONLYFSDIRS = 0x0001
+BIF_NEWDIALOGSTYLE = 0x0040
+
+
+class BROWSEINFOW(ctypes.Structure):
+    _fields_ = [("hwndOwner", wintypes.HWND), ("pidlRoot", ctypes.c_void_p),
+                ("pszDisplayName", wintypes.LPWSTR), ("lpszTitle", wintypes.LPCWSTR),
+                ("ulFlags", wintypes.UINT), ("lpfn", ctypes.c_void_p),
+                ("lParam", wintypes.LPARAM), ("iImage", ctypes.c_int)]
+
+
+def pick_folder(title="Choose a folder"):
+    """Native Windows folder picker (any thread, no Tk needed)."""
+    if sys.platform != "win32":
+        raise DialogError("folder dialogs need Windows: type the path instead")
+    ctypes.windll.ole32.CoInitializeEx(None, 0x2)
+    shell = ctypes.windll.shell32
+    ole = ctypes.windll.ole32
+    shell.SHBrowseForFolderW.argtypes = (ctypes.POINTER(BROWSEINFOW),)
+    shell.SHBrowseForFolderW.restype = ctypes.c_void_p
+    shell.SHGetPathFromIDListW.argtypes = (ctypes.c_void_p, wintypes.LPWSTR)
+    shell.SHGetPathFromIDListW.restype = wintypes.BOOL
+    ole.CoTaskMemFree.argtypes = (ctypes.c_void_p,)
+
+    disp = ctypes.create_unicode_buffer(1024)
+    bi = BROWSEINFOW()
+    bi.hwndOwner = ctypes.windll.user32.GetForegroundWindow()
+    bi.pszDisplayName = ctypes.cast(disp, wintypes.LPWSTR)
+    bi.lpszTitle = title
+    bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE
+    threading.Thread(target=_raise_when_shown, args=("Browse For Folder",), daemon=True).start()
+    pidl = shell.SHBrowseForFolderW(ctypes.byref(bi))
+    if not pidl:
+        return None
+    try:
+        out = ctypes.create_unicode_buffer(1024)
+        if shell.SHGetPathFromIDListW(pidl, out):
+            return out.value
+        return None
+    finally:
+        ole.CoTaskMemFree(pidl)
